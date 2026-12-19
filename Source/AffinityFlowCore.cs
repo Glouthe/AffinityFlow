@@ -19,13 +19,17 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
     private readonly List<string> remaining = [];
     private string SettingsPath => Path.Combine(DllDirectory, "config", "settings.json");
     private string? lastSaved;
-    private bool previousHotkey;
+    private HotkeyLatch? hotkey;
+    private long pendingStartUntil;
+    private long initialReadRetryUntil;
+    private long readRetryUntil;
     private bool running;
     private Phase phase;
     private StashMemory.Frame frame;
     private StashMemory.Inventories inventories;
     private StashMemory.StashMarker marker;
     private StashMemory.Slot slot;
+    private StashMemory.Grid? batchGrid;
     private StashMemory.TabHeader tabHeader;
     private StashTab? verifiedTab;
     private int arrowFrom;
@@ -73,7 +77,10 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         Settings.Normalize();
         if (lastSaved == null && !File.Exists(SettingsPath)) SaveSettings();
-        previousHotkey = ClientInput.IsDown(Settings.Hotkey);
+        hotkey?.Dispose();
+        hotkey = new(Settings.Hotkey, Core.Process.Pid);
+        pendingStartUntil = 0;
+        initialReadRetryUntil = 0;
         status = "";
         tabDiscoveryStatus = "Open your personal stash to detect tabs.";
         nextTabDiscovery = 0;
@@ -83,6 +90,9 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 
     public override void OnDisable()
     {
+        hotkey?.Dispose();
+        hotkey = null;
+        pendingStartUntil = 0;
         if (running) Finish("Stopped.");
     }
 
@@ -123,7 +133,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
                 if (ImGui.Selectable($"F{key}##AffinityFlow", key == number))
                 {
                     Settings.Hotkey = 0x70 + key - 1;
-                    previousHotkey = ClientInput.IsDown(Settings.Hotkey);
+                    hotkey?.Update(Settings.Hotkey, Core.Process.Pid);
                 }
             }
             ImGui.EndCombo();
@@ -244,16 +254,14 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 
     public override void DrawUI()
     {
-        bool pressed = ClientInput.IsDown(Settings.Hotkey);
-        bool justPressed = pressed && !previousHotkey;
-        previousHotkey = pressed;
+        hotkey?.Update(Settings.Hotkey, Core.Process.Pid);
+        HotkeyPress? press = hotkey?.Take();
         long now = Environment.TickCount64;
         try
         {
-            if (!running && Settings.AutoDiscoverTabs) RefreshDetectedTabs(now);
             if (running)
             {
-                if (justPressed || ClientInput.IsDown(ClientInput.Escape))
+                if (press != null || ClientInput.IsDown(ClientInput.Escape))
                 {
                     Finish("Stopped.");
                 }
@@ -263,15 +271,37 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
                 }
                 else if (now >= nextUpdate)
                 {
-                    Advance(now);
+                    RunReadyPhases();
                 }
             }
-            else if (justPressed && Core.Process.Foreground && !Core.IsSettingsMenuOpen
-                && !ClientInput.IsDown(ClientInput.Alt))
+            else if (press is { Alt: false } request && Core.Process.Foreground && !Core.IsSettingsMenuOpen)
             {
-                if (ClientInput.IsDown(ClientInput.Control)) CaptureTab();
-                else Start(ClientInput.IsDown(ClientInput.Shift), now);
+                pendingStartUntil = 0;
+                initialReadRetryUntil = 0;
+                if (request.Control) CaptureTab();
+                else if (request.Shift) Start(previewOnly: true);
+                else if (ClientInput.HasOtherInput())
+                {
+                    pendingStartUntil = now + 250;
+                    Show("Preparing transfer · waiting for mouse buttons and modifier keys.");
+                }
+                else Start(previewOnly: false);
             }
+            else if (pendingStartUntil != 0)
+            {
+                if (!Core.Process.Foreground || Core.IsSettingsMenuOpen || ClientInput.IsDown(ClientInput.Escape) || now >= pendingStartUntil)
+                {
+                    pendingStartUntil = 0;
+                    initialReadRetryUntil = 0;
+                    Show("Transfer cancelled before starting.");
+                }
+                else if (!ClientInput.HasOtherInput())
+                {
+                    pendingStartUntil = 0;
+                    Start(previewOnly: false);
+                }
+            }
+            else if (Settings.AutoDiscoverTabs) RefreshDetectedTabs(now);
         }
         catch (Exception ex)
         {
@@ -281,6 +311,26 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         if (Core.Process.Foreground && !Core.IsSettingsMenuOpen && (running || now < showUntil))
         {
             DrawStatus();
+        }
+    }
+
+    private void RunReadyPhases()
+    {
+        // Continue immediately after a confirmed move while keeping the frame bounded and checking user input.
+        for (int step = 0; step < 6 && running; step++)
+        {
+            long now = Environment.TickCount64;
+            if (now < nextUpdate) break;
+            if (ClientInput.IsDown(ClientInput.Escape) || ClientInput.HasOtherInput() || ClientInput.CursorPosition() != expectedCursor)
+            {
+                Finish("Stopped after mouse or keyboard input.");
+                break;
+            }
+            Phase previousPhase = phase;
+            int previousCount = pending.Count;
+            Advance(now);
+            if (running && phase != previousPhase && phase is (Phase.Confirm or Phase.VerifyTab or Phase.VerifyArrow)) break;
+            if (running && phase == previousPhase && pending.Count == previousCount) break;
         }
     }
 
@@ -342,19 +392,34 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         Show($"Registered #{index + 1} {header.Name}. Select its destination role in AffinityFlow settings.");
     }
 
-    private void Start(bool previewOnly, long now)
+    private void Start(bool previewOnly)
     {
-        if (Settings.AutoDiscoverTabs) RefreshDetectedTabs(now, force: true);
         preview = [];
         remaining.Clear();
         moved = 0;
+        Show("Preparing inventory batch…");
         if (!memory.TryReadFrame(out frame, out string reason))
         {
             Show(reason);
             return;
         }
-        if (!memory.TryGetInventories(frame, out inventories) || !memory.TryReadGrid(inventories.Main, out var grid)
-            || grid.Columns != 12 || grid.Rows != 5)
+        if (!memory.TryGetInventories(frame, out inventories) || !memory.TryReadGrid(inventories.Main, out var grid))
+        {
+            if (!previewOnly)
+            {
+                if (initialReadRetryUntil == 0) initialReadRetryUntil = Environment.TickCount64 + 250;
+                if (Environment.TickCount64 < initialReadRetryUntil)
+                {
+                    pendingStartUntil = initialReadRetryUntil;
+                    Show("Preparing inventory batch · waiting for inventory data.");
+                    return;
+                }
+            }
+            Show("A valid character inventory was not found.");
+            return;
+        }
+        initialReadRetryUntil = 0;
+        if (grid.Columns != 12 || grid.Rows != 5)
         {
             Show("A valid 12×5 character inventory was not found.");
             return;
@@ -384,7 +449,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             .OfType<StashItem>()
             .Where(item => item.CanStash(Settings, include, protect, grid.Columns))
             .ToArray();
-        var visible = memory.VisibleSlots(frame.Right, frame, grid.Items);
+        var targets = candidates.ToDictionary(item => item.Address, item => item.Cells);
+        var visible = candidates.Length != 0 ? memory.VisibleSlots(frame.Right, frame, targets) : [];
         var plan = candidates.Where(item => visible.ContainsKey(item.Address))
             .Select(item => new TransferOrder(item, Settings.FirstTab(item), true))
             .OrderBy(order => order.Tab?.Index ?? -1).ToArray();
@@ -407,6 +473,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         pending.Clear();
         plannedSlots.Clear();
+        batchGrid = grid;
+        readRetryUntil = 0;
         unavailableTabs.Clear();
         verifiedTab = null;
         arrowBatches = 0;
@@ -417,8 +485,9 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         running = true;
         phase = Phase.Locate;
-        nextUpdate = now + Settings.StartDelayMs;
+        nextUpdate = Environment.TickCount64 + Settings.StartDelayMs;
         Show(summary);
+        if (Settings.StartDelayMs == 0) RunReadyPhases();
     }
 
     private void Advance(long now)
@@ -453,8 +522,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             frame = current;
             marker = newMarker;
         }
-        if (!memory.IsStashStillOpen(current, currentInventories.Stash, marker)
-            || !memory.TryReadGrid(inventories.Main, out var grid))
+        if (!memory.IsStashStillOpen(current, currentInventories.Stash, marker))
         {
             WaitForStashRead(now, waiting);
             return;
@@ -467,11 +535,6 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 
         TransferOrder order = pending.Peek();
         StashItem item = order.Item;
-        if (phase == Phase.Confirm)
-        {
-            ConfirmTransfer(grid, order, now);
-            return;
-        }
         if (phase == Phase.VerifyTab)
         {
             if (memory.ActiveTabIndex(frame) == order.Tab!.Index)
@@ -514,8 +577,18 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             }
             return;
         }
-        if (!grid.Items.TryGetValue(item.Address, out int[]? cells) || !item.Cells.SequenceEqual(cells)
-            || StashMemory.Describe(item.Address, cells) is not { } live || live.Path != item.Path || live.Count != item.Count)
+        if (batchGrid == null || !memory.TryProbePlannedSlot(inventories.Main, batchGrid, item, out var probe))
+        {
+            WaitForStashRead(now, waiting);
+            return;
+        }
+        readRetryUntil = 0;
+        if (phase == Phase.Confirm)
+        {
+            ConfirmTransfer(probe, order, now);
+            return;
+        }
+        if (probe.State != PlannedSlotState.Present || probe.Count != item.Count)
         {
             Finish($"Stopped because {item.Name} changed before transfer.");
             return;
@@ -553,8 +626,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
                 }
                 expectedCursor = tabHeader.Center;
                 phase = Phase.SelectTab;
-                nextUpdate = now + Settings.TabMoveDelayMs;
-                if (Settings.TabMoveDelayMs == 0) ClickDestination(order, now);
+                nextUpdate = Environment.TickCount64 + Settings.TabMoveDelayMs;
+                if (Settings.TabMoveDelayMs == 0) ClickDestination(order, now, freshlyLocated: true);
                 return;
             }
         }
@@ -562,7 +635,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         {
             if (!plannedSlots.TryGetValue(item.Address, out slot) || !memory.MatchesSlot(frame, slot, item.Address))
             {
-                var target = new Dictionary<nint, int[]> { [item.Address] = cells };
+                var target = new Dictionary<nint, int[]> { [item.Address] = item.Cells };
                 if (!memory.VisibleSlots(frame.Right, frame, target).TryGetValue(item.Address, out slot))
                 {
                     remaining.Add($"{item.Name}: inventory slot not visible.");
@@ -577,40 +650,36 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             }
             expectedCursor = slot.Point;
             phase = Phase.Hover;
-            nextUpdate = now + Settings.MoveDelayMs;
+            nextUpdate = Environment.TickCount64 + Settings.MoveDelayMs;
             status = $"Transferring {item.Name} · {moved} moved";
-            if (Settings.MoveDelayMs == 0) ClickItem(order, now);
+            if (Settings.MoveDelayMs == 0) ClickItem(order);
             return;
         }
 
-        ClickItem(order, now);
+        ClickItem(order);
     }
 
-    private void ClickDestination(TransferOrder order, long now)
+    private void ClickDestination(TransferOrder order, long now, bool freshlyLocated = false)
     {
-        if (!memory.TryFindTabHeader(frame, order.Tab!.Name, null, out var freshHeader) || freshHeader != tabHeader)
+        if (!freshlyLocated && (!memory.TryFindTabHeader(frame, order.Tab!.Name, null, out var freshHeader) || freshHeader != tabHeader))
         {
             SkipTab(order, now);
             return;
         }
         if (!ClientInput.Click(frame.Window, tabHeader.Center, transfer: false))
         {
-            Finish($"Stopped because the tab click for {order.Tab.Name} could not be verified.");
+            Finish($"Stopped because the tab click for {order.Tab!.Name} could not be verified.");
             return;
         }
         phase = Phase.VerifyTab;
-        deadline = now + Settings.TabConfirmationMs;
-        nextUpdate = now + Settings.ConfirmationPollMs;
+        long clickedAt = Environment.TickCount64;
+        deadline = clickedAt + Settings.TabConfirmationMs;
+        nextUpdate = clickedAt + Settings.ConfirmationPollMs;
     }
 
-    private void ClickItem(TransferOrder order, long now)
+    private void ClickItem(TransferOrder order)
     {
         StashItem item = order.Item;
-        if (order.Tab != null && memory.ActiveTabIndex(frame) != order.Tab.Index)
-        {
-            SkipTab(order, now);
-            return;
-        }
         if (!memory.MatchesSlot(frame, slot, item.Address)
             || !ClientInput.Click(frame.Window, slot.Point, transfer: true, bypassAffinity: order.Tab != null))
         {
@@ -619,8 +688,9 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         if (order.Tab == null) verifiedTab = null;
         phase = Phase.Confirm;
-        deadline = now + Settings.ConfirmationMs;
-        nextUpdate = now + Settings.ConfirmationPollMs;
+        long clickedAt = Environment.TickCount64;
+        deadline = clickedAt + Settings.ConfirmationMs;
+        nextUpdate = clickedAt + Settings.ConfirmationPollMs;
     }
 
     internal static int? NextArrowIndex(int active, int target, int batches, int batchSize) =>
@@ -658,41 +728,38 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
     {
         if (waiting && now < deadline)
             nextUpdate = now + Settings.ConfirmationPollMs;
+        else if (!waiting)
+        {
+            if (readRetryUntil == 0) readRetryUntil = now + 150;
+            if (now < readRetryUntil) nextUpdate = now + Settings.ConfirmationPollMs;
+            else Finish("Stopped because the stash or inventory could not be verified.");
+        }
         else
             Finish("Stopped because the stash or inventory could not be verified.");
     }
 
-    private void ConfirmTransfer(StashMemory.Grid grid, TransferOrder order, long now)
+    private void ConfirmTransfer(PlannedSlot probe, TransferOrder order, long now)
     {
         StashItem item = order.Item;
-        if (!grid.Items.TryGetValue(item.Address, out int[]? cells))
+        if (probe.State == PlannedSlotState.Cleared)
         {
-            if (grid.Items.Values.Any(occupied => occupied.Any(item.Cells.Contains)))
-            {
-                Finish($"Stopped because the slot for {item.Name} changed before transfer could be confirmed.");
-                return;
-            }
             moved++;
             NextItem(now);
             return;
         }
-        if (!cells.SequenceEqual(item.Cells))
+        if (probe.State == PlannedSlotState.Changed || probe.Count > item.Count)
         {
             Finish($"Stopped because {item.Name} shifted in inventory.");
             return;
         }
-        StashItem? live = item.Stackable ? StashMemory.Describe(item.Address, cells) : item;
-        if (live != null && live.Path == item.Path && live.Count < item.Count)
+        if (probe.Count < item.Count)
         {
-            RetryOrSkip(order, live, now);
+            RetryOrSkip(order, item with { Count = probe.Count }, now);
             return;
         }
         if (now >= deadline)
         {
-            if (live == null || live.Path != item.Path || live.Count != item.Count)
-                Finish($"Stopped because {item.Name} could not be revalidated.");
-            else
-                RetryOrSkip(order, item, now);
+            RetryOrSkip(order, item, now);
             return;
         }
         nextUpdate = now + Settings.ConfirmationPollMs;
@@ -727,6 +794,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
     {
         pending.Dequeue();
         arrowBatches = 0;
+        readRetryUntil = 0;
         if (pending.Count == 0)
         {
             Finish("Finished.");
@@ -748,6 +816,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         running = false;
         pending.Clear();
         plannedSlots.Clear();
+        batchGrid = null;
         if (remaining.Count != 0)
         {
             preview = remaining.Take(6).ToArray();

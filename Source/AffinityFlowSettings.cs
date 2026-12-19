@@ -191,7 +191,7 @@ public sealed record StashTab(string Name, int Index)
         && !Name.EndsWith("(Remove-only)", StringComparison.OrdinalIgnoreCase);
 }
 
-internal sealed record StashItem(nint Address, string Name, string Path, Rarity Rarity, int Count, bool Stackable, int[] Cells)
+internal sealed record StashItem(nint Address, string Name, string Path, Rarity Rarity, int Count, bool Stackable, int[] Cells, nint StackAddress = 0)
 {
     private static readonly string[] EquipmentFolders =
     [

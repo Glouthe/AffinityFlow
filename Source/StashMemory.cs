@@ -8,6 +8,7 @@ using GameHelper.RemoteObjects.Components;
 using GameHelper.RemoteObjects.States.InGameStateObjects;
 using GameHelper.RemoteObjects.UiElement;
 using GameOffsets.Natives;
+using GameOffsets.Objects.Components;
 using GameOffsets.Objects.States.InGameState;
 using GameOffsets.Objects.UiElement;
 
@@ -33,7 +34,7 @@ internal sealed class StashMemory
     internal readonly record struct Inventories(nint Main, nint Cursor, nint Stash);
     internal readonly record struct Slot(nint Element, Point Point);
     internal readonly record struct StashMarker(nint Element, bool MatchedByContents);
-    internal sealed record Grid(int Columns, int Rows, Dictionary<nint, int[]> Items);
+    internal sealed record Grid(int Columns, int Rows, Dictionary<nint, int[]> Items, nint[] CellWrappers);
     internal readonly record struct TabHeader(string Name, Rectangle Bounds)
     {
         internal Point Center => new(Bounds.Left + Bounds.Width / 2, Bounds.Top + Bounds.Height / 2);
@@ -175,9 +176,28 @@ internal sealed class StashMemory
         {
             return false;
         }
-        grid = new(columns, rows, footprints.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray()));
+        grid = new(columns, rows, footprints.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray()), cells);
         return true;
     }
+
+    internal bool TryProbePlannedSlot(nint address, Grid baseline, StashItem item, out PlannedSlot probe)
+    {
+        probe = default;
+        if (!TryRead(address, out InventoryStruct inventory) || inventory.TotalBoxes.X != baseline.Columns || inventory.TotalBoxes.Y != baseline.Rows)
+            return false;
+        nint[] cells = ReadVector<nint>(inventory.ItemList, baseline.CellWrappers.Length);
+        if (!BatchSlotProbe.TryInspect(baseline.CellWrappers, cells, item, ReadItemAddress, ReadPlannedStackCount, out probe)) return false;
+
+        if (!TryRead(address, out InventoryStruct confirmation) || confirmation.ServerRequestCounter != inventory.ServerRequestCounter
+            || confirmation.ItemList.First != inventory.ItemList.First || confirmation.ItemList.Last != inventory.ItemList.Last) return false;
+        return true;
+    }
+
+    private nint? ReadItemAddress(nint wrapper) =>
+        TryRead(wrapper, out InventoryItemStruct entry) && entry.Item != 0 ? entry.Item : null;
+
+    private int? ReadPlannedStackCount(StashItem item) => item.StackAddress != 0 && TryRead(item.StackAddress, out StackOffsets stack)
+        && stack.Header.EntityPtr == item.Address && stack.Count > 0 ? stack.Count : null;
 
     internal static StashItem? Describe(nint address, int[] cells)
     {
@@ -197,7 +217,7 @@ internal sealed class StashMemory
         var rarity = hasRarity ? mods!.Rarity : Rarity.Normal;
         bool stackable = item.TryGetComponent<Stack>(out var stack) && stack.MaxStack > 1;
         int count = stackable ? stack!.Count : 1;
-        return count > 0 ? new(address, name, path, rarity, count, stackable, cells) : null;
+        return count > 0 ? new(address, name, path, rarity, count, stackable, cells, stackable ? stack!.Address : 0) : null;
     }
 
     internal bool TryFindStash(Frame frame, nint inventory, out StashMarker marker)
