@@ -19,7 +19,7 @@ The game receives normal Ctrl-click for affinity transfers. Maps and tablets alw
 
 ## Filters and speed
 
-Toggle 19 item categories individually, including maps, tablets, jewels, currency, gems, fragments, league currencies, socketables, flasks, relics and equipment. Unique transfer has an independent toggle. Protected inventory columns, name/path exclusions and stackable-only filtering are also available. Category routing uses item metadata paths, e.g. [waystones](https://poe2db.tw/us/Waystone_%28Tier_4%29), [tablets](https://poe2db.tw/Abyss_Tablet) and [runes](https://poe2db.tw/us/Greater_Iron_Rune).
+Toggle 20 item categories individually, including maps, tablets, jewels, currency, gems, fragments, league currencies, socketables, flasks, relics and white, magic, rare or unique equipment. White equipment has a dedicated tab destination. Unique transfer has an independent toggle. Protected inventory columns, name/path exclusions and stackable-only filtering are also available. Category routing uses item metadata paths, e.g. [waystones](https://poe2db.tw/us/Waystone_%28Tier_4%29), [tablets](https://poe2db.tw/Abyss_Tablet) and [runes](https://poe2db.tw/us/Greater_Iron_Rune).
 
 Choose Turbo, Balanced or High latency, or tune item hover, polling, transfer timeout, tab hover, tab timeout, arrow settling and retries individually. The item hover can be 0 ms and a failed-transfer timeout can be as low as 80 ms. Successful transfers advance as soon as the inventory confirms the item moved.
 
@@ -30,5 +30,6 @@ Build with the .NET 10 SDK and an extracted GameHelper installation.
     dotnet build Source/AffinityFlow.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.1.0
 
 The Publish release workflow builds against the selected GameHelper version and creates a versioned GitHub release. Local game settings are excluded.
+
 
 

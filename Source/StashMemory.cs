@@ -191,7 +191,10 @@ internal sealed class StashMemory
         {
             name = path[(path.LastIndexOf('/') + 1)..];
         }
-        var rarity = item.TryGetComponent<Mods>(out var mods) ? mods.Rarity : Rarity.Normal;
+        bool hasRarity = item.TryGetComponent<Mods>(out var mods);
+        // Equipment must have a readable rarity before it can be routed to a white or magic gear tab.
+        if (!hasRarity && StashItem.IsEquipmentPath(path)) return null;
+        var rarity = hasRarity ? mods!.Rarity : Rarity.Normal;
         bool stackable = item.TryGetComponent<Stack>(out var stack) && stack.MaxStack > 1;
         int count = stackable ? stack!.Count : 1;
         return count > 0 ? new(address, name, path, rarity, count, stackable, cells) : null;

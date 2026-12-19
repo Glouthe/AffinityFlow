@@ -7,11 +7,20 @@ public enum TransferCategory
 {
     Waystones, Tablets, Jewels, Currency, Essences, Gems, Fragments, Breach, Expedition,
     Ritual, Delirium, Abyss, Socketables, FlasksAndCharms, Relics, RareEquipment,
-    NormalMagicEquipment, UniqueEquipment, Other
+    NormalMagicEquipment, UniqueEquipment, Other, WhiteEquipment, MagicEquipment
 }
 
 public sealed class AffinityFlowSettings : IPSettings
 {
+    internal static readonly TransferCategory[] SelectableCategories =
+    [
+        TransferCategory.Waystones, TransferCategory.Tablets, TransferCategory.Jewels, TransferCategory.Currency,
+        TransferCategory.Essences, TransferCategory.Gems, TransferCategory.Fragments, TransferCategory.Breach,
+        TransferCategory.Expedition, TransferCategory.Ritual, TransferCategory.Delirium, TransferCategory.Abyss,
+        TransferCategory.Socketables, TransferCategory.FlasksAndCharms, TransferCategory.Relics,
+        TransferCategory.WhiteEquipment, TransferCategory.MagicEquipment, TransferCategory.RareEquipment,
+        TransferCategory.UniqueEquipment, TransferCategory.Other
+    ];
     public int Hotkey { get; set; } = 0x72;
     public int ProtectedColumns = 1;
     public bool ProtectUniques = true;
@@ -65,6 +74,17 @@ public sealed class AffinityFlowSettings : IPSettings
             .DistinctBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase).OrderBy(tab => tab.Index).ToList();
         DisabledCategories ??= [];
         CategoryTabs ??= [];
+        // Older settings used a single category for both normal and magic equipment.
+        if (DisabledCategories.Remove(TransferCategory.NormalMagicEquipment))
+        {
+            DisabledCategories.Add(TransferCategory.WhiteEquipment);
+            DisabledCategories.Add(TransferCategory.MagicEquipment);
+        }
+        if (CategoryTabs.Remove(TransferCategory.NormalMagicEquipment, out string? previousTab))
+        {
+            CategoryTabs.TryAdd(TransferCategory.WhiteEquipment, previousTab ?? "");
+            CategoryTabs.TryAdd(TransferCategory.MagicEquipment, previousTab ?? "");
+        }
         RareDumpTab ??= "";
         JewelTab ??= "";
         UniqueCollectionTab ??= "";
@@ -75,7 +95,7 @@ public sealed class AffinityFlowSettings : IPSettings
 
     internal static bool CanChooseCategoryTab(TransferCategory category) => category is not
         (TransferCategory.Waystones or TransferCategory.Tablets or TransferCategory.Jewels
-        or TransferCategory.RareEquipment or TransferCategory.UniqueEquipment);
+        or TransferCategory.RareEquipment or TransferCategory.UniqueEquipment or TransferCategory.NormalMagicEquipment);
 
     internal StashTab? FindTab(string name) =>
         StashTabs.FirstOrDefault(tab => tab != null && tab.CanReceiveItems
@@ -181,7 +201,9 @@ internal sealed record StashItem(nint Address, string Name, string Path, Rarity 
     private bool Folder(string folder) => Path.StartsWith("Metadata/Items/" + folder, StringComparison.OrdinalIgnoreCase);
     private bool Has(string term) => Path.Contains(term, StringComparison.OrdinalIgnoreCase);
     internal bool IsJewel => Folder("Jewels/");
-    internal bool IsEquipment => EquipmentFolders.Any(Folder);
+    internal static bool IsEquipmentPath(string path) => EquipmentFolders.Any(folder =>
+        path.StartsWith("Metadata/Items/" + folder, StringComparison.OrdinalIgnoreCase));
+    internal bool IsEquipment => IsEquipmentPath(Path);
     internal bool AffinityOnly => Category is TransferCategory.Waystones or TransferCategory.Tablets;
 
     internal TransferCategory Category
@@ -195,9 +217,11 @@ internal sealed record StashItem(nint Address, string Name, string Path, Rarity 
             if (Folder("Sanctum/") || Folder("Relics/") || Folder("SanctumRelics/")) return TransferCategory.Relics;
             if (IsEquipment) return Rarity switch
             {
+                Rarity.Normal => TransferCategory.WhiteEquipment,
+                Rarity.Magic => TransferCategory.MagicEquipment,
                 Rarity.Unique => TransferCategory.UniqueEquipment,
                 Rarity.Rare => TransferCategory.RareEquipment,
-                _ => TransferCategory.NormalMagicEquipment
+                _ => TransferCategory.Other
             };
             if (Folder("MapFragments/") || Folder("Fragments/") || Has("/MapFragment")) return TransferCategory.Fragments;
             if (Folder("Maps/")) return TransferCategory.Waystones;

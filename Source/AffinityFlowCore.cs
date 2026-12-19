@@ -140,8 +140,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             ImGui.TextWrapped("Unchecked categories stay in your inventory. Waystones and tablets use the game's affinity routing.");
             if (ImGui.SmallButton("Enable all##categories")) Settings.DisabledCategories.Clear();
             ImGui.SameLine();
-            if (ImGui.SmallButton("Disable all##categories")) Settings.DisabledCategories = Enum.GetValues<TransferCategory>().ToHashSet();
-            foreach (var category in Enum.GetValues<TransferCategory>())
+            if (ImGui.SmallButton("Disable all##categories")) Settings.DisabledCategories = AffinityFlowSettings.SelectableCategories.ToHashSet();
+            foreach (var category in AffinityFlowSettings.SelectableCategories)
             {
                 bool allow = Settings.Enabled(category);
                 if (ImGui.Checkbox($"{CategoryLabel(category)}##category-{category}", ref allow))
@@ -153,6 +153,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         ImGui.Separator();
         ImGui.TextUnformatted("Stash destinations");
+        DrawCategoryTabChoice(TransferCategory.WhiteEquipment, "White equipment tab");
         DrawTabChoice("Rare equipment dump tab", "Use game affinity", ref Settings.RareDumpTab);
         DrawTabChoice("Jewel tab", "Use normal routing", ref Settings.JewelTab);
         ImGui.Checkbox("Route unique jewels to Jewel tab##AffinityFlow", ref Settings.RouteUniqueJewels);
@@ -160,12 +161,9 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         DrawTabChoice("Unique overflow tab", "Leave in inventory", ref Settings.UniqueOverflowTab);
         if (ImGui.TreeNode("Optional category destinations##AffinityFlow"))
         {
-            foreach (var category in Enum.GetValues<TransferCategory>().Where(AffinityFlowSettings.CanChooseCategoryTab))
+            foreach (var category in AffinityFlowSettings.SelectableCategories.Where(category => category != TransferCategory.WhiteEquipment && AffinityFlowSettings.CanChooseCategoryTab(category)))
             {
-                string destination = Settings.CategoryTabs.GetValueOrDefault(category) ?? "";
-                DrawTabChoice(CategoryLabel(category), "Use game affinity", ref destination);
-                if (string.IsNullOrEmpty(destination)) Settings.CategoryTabs.Remove(category);
-                else Settings.CategoryTabs[category] = destination;
+                DrawCategoryTabChoice(category, CategoryLabel(category));
             }
             ImGui.TreePop();
         }
@@ -227,10 +225,19 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         ImGui.EndCombo();
     }
 
+    private void DrawCategoryTabChoice(TransferCategory category, string label)
+    {
+        string destination = Settings.CategoryTabs.GetValueOrDefault(category) ?? "";
+        DrawTabChoice(label, "Use game affinity", ref destination);
+        if (string.IsNullOrEmpty(destination)) Settings.CategoryTabs.Remove(category);
+        else Settings.CategoryTabs[category] = destination;
+    }
+
     private static string CategoryLabel(TransferCategory category) => category switch
     {
         TransferCategory.Waystones => "Maps / Waystones", TransferCategory.Tablets => "Precursor tablets",
-        TransferCategory.NormalMagicEquipment => "Normal / magic equipment", TransferCategory.RareEquipment => "Rare equipment",
+        TransferCategory.WhiteEquipment => "White / normal equipment", TransferCategory.MagicEquipment => "Magic / blue equipment",
+        TransferCategory.RareEquipment => "Rare equipment",
         TransferCategory.UniqueEquipment => "Unique equipment", TransferCategory.FlasksAndCharms => "Flasks / charms",
         TransferCategory.Socketables => "Runes / socketables", TransferCategory.Other => "Other items", _ => category.ToString()
     };
