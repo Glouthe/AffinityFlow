@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+*.dll
+*.zip
+*.bak
+config/
+price_cache.json
+
+/dist/

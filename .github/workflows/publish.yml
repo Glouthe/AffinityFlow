@@ -1,0 +1,39 @@
+name: Publish release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Plugin version (e.g. 1.0.2)
+        required: true
+      gamehelper_tag:
+        description: GameHelper release tag
+        default: v3.0.9
+        required: true
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+          GAMEHELPER_TAG: ${{ inputs.gamehelper_tag }}
+        run: ./scripts/Build-Release.ps1 -Version $env:PLUGIN_VERSION -GameHelperTag $env:GAMEHELPER_TAG -Repository $env:GITHUB_REPOSITORY
+      - name: Publish version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+        run: |
+          $zips = @(Get-ChildItem dist -Filter '*.zip' -File)
+          if ($zips.Count -ne 1) { throw 'Expected exactly one release ZIP' }
+          $zip = $zips[0]
+          gh release create "v$env:PLUGIN_VERSION" $zip.FullName dist/plugin.json --target $env:GITHUB_SHA --generate-notes --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

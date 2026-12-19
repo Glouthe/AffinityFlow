@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <GameHelperRoot Condition="'$(GameHelperRoot)' == ''">$(MSBuildThisFileDirectory)../../../</GameHelperRoot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GameHelper" HintPath="$(GameHelperRoot)/GameHelper.dll" Private="false" />
+    <Reference Include="GameOffsets" HintPath="$(GameHelperRoot)/GameOffsets.dll" Private="false" />
+    <Reference Include="ImGui.NET" HintPath="$(GameHelperRoot)/ImGui.NET.dll" Private="false" />
+  </ItemGroup>
+</Project>
