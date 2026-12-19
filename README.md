@@ -13,7 +13,7 @@ Open your personal stash and inventory. F3 transfers the enabled categories, Shi
 1. Open your personal stash. AffinityFlow automatically refreshes names and positions from the UI; open the side tab list when the client hides labels.
 2. Manual registration is still available: click a tab, hover its name and press Ctrl+F3 (or Ctrl with your configured transfer key).
 3. Open AffinityFlow settings and select the registered destination for jewels, rare equipment, unique collection, unique overflow, or optional item categories.
-4. In Registered tabs, remove individual names or clear the list to remove all saved names, positions and destination assignments. Use unique tab names. Reordering refreshes positions automatically; a renamed or duplicate destination is marked missing so it can be reassigned.
+4. In Registered tabs, remove individual names or clear the list to remove all saved names, positions and destination assignments. Tabs appear in the same order as in the game. Unavailable and remove-only tabs are excluded, while the original game indexes are preserved. Use unique tab names. Reordering refreshes positions automatically; a renamed or duplicate destination is marked missing so it can be reassigned.
 
 The game receives normal Ctrl-click for affinity transfers. Maps and tablets always use that route. Explicit destinations use a verified tab and Ctrl+Shift-click. The plugin stops on user input or when inventory/stash verification fails.
 
@@ -30,4 +30,5 @@ Build with the .NET 10 SDK and an extracted GameHelper installation.
     dotnet build Source/AffinityFlow.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.1.0
 
 The Publish release workflow builds against the selected GameHelper version and creates a versioned GitHub release. Local game settings are excluded.
+
 

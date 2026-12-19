@@ -220,7 +220,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         string selected = string.IsNullOrEmpty(value) ? automatic : Settings.FindTab(value) != null ? value : value + " (missing)";
         if (!ImGui.BeginCombo($"{label}##AffinityFlow", selected)) return;
         if (ImGui.Selectable(automatic, string.IsNullOrEmpty(value))) value = "";
-        foreach (var tab in Settings.StashTabs.Where(tab => tab != null && tab.CanReceiveItems).OrderBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var tab in Settings.StashTabs.Where(tab => tab != null && tab.CanReceiveItems).OrderBy(tab => tab.Index))
         {
             if (ImGui.Selectable(tab.Name, value.Equals(tab.Name, StringComparison.OrdinalIgnoreCase))) value = tab.Name;
         }
@@ -294,11 +294,10 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
                 return;
             }
             bool changed = Settings.ReplaceDetectedTabs(tabs);
-            int duplicates = tabs.Length - Settings.StashTabs.Count;
-            int unavailable = Settings.StashTabs.Count(tab => !tab.CanReceiveItems);
-            tabDiscoveryStatus = $"Detected {tabs.Length} tabs · {Settings.StashTabs.Count - unavailable} available destinations";
+            int unavailable = tabs.Count(tab => !tab.CanReceiveItems);
+            int duplicates = tabs.Length - unavailable - Settings.StashTabs.Count;
+            tabDiscoveryStatus = $"Detected {Settings.StashTabs.Count} available tabs in game order";
             if (duplicates > 0) tabDiscoveryStatus += $" · {duplicates} duplicate-name tabs excluded";
-            if (unavailable > 0) tabDiscoveryStatus += $" · {unavailable} unavailable";
             if (changed) SaveSettings();
         }
         catch (Exception)
@@ -325,7 +324,13 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             Show("The active tab could not be verified. Select the tab and try again.");
             return;
         }
-        Settings.RegisterTab(new(header.Name, index));
+        var tab = new StashTab(header.Name, index);
+        if (!tab.CanReceiveItems)
+        {
+            Show("That stash tab cannot receive items.");
+            return;
+        }
+        Settings.RegisterTab(tab);
         SaveSettings();
         Show($"Registered #{index + 1} {header.Name}. Select its destination role in AffinityFlow settings.");
     }

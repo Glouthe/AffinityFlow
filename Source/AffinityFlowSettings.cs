@@ -61,8 +61,8 @@ public sealed class AffinityFlowSettings : IPSettings
         Include ??= "";
         Protect ??= "";
         StashTabs ??= [];
-        StashTabs = StashTabs.Where(tab => tab != null && tab.Index >= 0 && !string.IsNullOrWhiteSpace(tab.Name))
-            .DistinctBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        StashTabs = StashTabs.Where(tab => tab != null && !string.IsNullOrWhiteSpace(tab.Name) && tab.CanReceiveItems)
+            .DistinctBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase).OrderBy(tab => tab.Index).ToList();
         DisabledCategories ??= [];
         CategoryTabs ??= [];
         RareDumpTab ??= "";
@@ -83,6 +83,7 @@ public sealed class AffinityFlowSettings : IPSettings
 
     internal void RegisterTab(StashTab tab)
     {
+        if (!tab.CanReceiveItems) return;
         foreach (var old in StashTabs.Where(old => old.Index == tab.Index &&
             !old.Name.Equals(tab.Name, StringComparison.OrdinalIgnoreCase)).ToArray())
             RemoveTab(old.Name);
@@ -93,7 +94,7 @@ public sealed class AffinityFlowSettings : IPSettings
     internal bool ReplaceDetectedTabs(IReadOnlyList<StashTab> tabs)
     {
         // Duplicate labels cannot identify a destination uniquely. Keep their positions out of the routing list.
-        var unique = tabs.GroupBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase)
+        var unique = tabs.Where(tab => tab.CanReceiveItems).GroupBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.First()).OrderBy(tab => tab.Index).ToList();
         if (StashTabs.OrderBy(tab => tab.Index).SequenceEqual(unique)) return false;
         StashTabs = unique;
