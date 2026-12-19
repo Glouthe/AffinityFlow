@@ -30,6 +30,8 @@ public sealed class AffinityFlowSettings : IPSettings
     public int TransferRetries = 0;
     public bool RestoreCursor = true;
     public List<StashTab> StashTabs = [];
+    public bool AutoDiscoverTabs = true;
+    public int TabDiscoveryIntervalMs = 500;
     public HashSet<TransferCategory> DisabledCategories = [];
     public Dictionary<TransferCategory, string> CategoryTabs = [];
     public string RareDumpTab = "";
@@ -55,6 +57,7 @@ public sealed class AffinityFlowSettings : IPSettings
         ArrowSettleMs = Math.Clamp(ArrowSettleMs, 10, 250);
         TransferRetries = Math.Clamp(TransferRetries, 0, 2);
         TabArrowBatchSize = Math.Clamp(TabArrowBatchSize, 1, 32);
+        TabDiscoveryIntervalMs = Math.Clamp(TabDiscoveryIntervalMs, 200, 3000);
         Include ??= "";
         Protect ??= "";
         StashTabs ??= [];
@@ -87,6 +90,16 @@ public sealed class AffinityFlowSettings : IPSettings
         StashTabs.Add(tab);
     }
 
+    internal bool ReplaceDetectedTabs(IReadOnlyList<StashTab> tabs)
+    {
+        // Duplicate labels cannot identify a destination uniquely. Keep their positions out of the routing list.
+        var unique = tabs.GroupBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.First()).OrderBy(tab => tab.Index).ToList();
+        if (StashTabs.OrderBy(tab => tab.Index).SequenceEqual(unique)) return false;
+        StashTabs = unique;
+        return true;
+    }
+
     internal void RemoveTab(string name)
     {
         bool Same(string value) => value.Equals(name, StringComparison.OrdinalIgnoreCase);
@@ -106,19 +119,26 @@ public sealed class AffinityFlowSettings : IPSettings
         CategoryTabs.Clear();
     }
 
-    internal StashTab? JewelDestination(StashItem item) =>
-        item.IsJewel && (item.Rarity != Rarity.Unique || RouteUniqueJewels) ? FindTab(JewelTab) : null;
-
     internal StashTab? FirstTab(StashItem item)
     {
         if (item.AffinityOnly) return null;
-        var jewelTab = JewelDestination(item);
-        if (jewelTab != null) return jewelTab;
-        if (item.Rarity == Rarity.Unique) return FindTab(UniqueCollectionTab);
-        if (item.Rarity == Rarity.Rare && item.IsEquipment) return FindTab(RareDumpTab);
-        return CanChooseCategoryTab(item.Category) && CategoryTabs.TryGetValue(item.Category, out string? destination)
-            ? FindTab(destination) : null;
+        string preferred = ConfiguredDestination(item);
+        var selected = FindTab(preferred);
+        if (selected == null && !string.IsNullOrEmpty(preferred) && item.Rarity == Rarity.Unique)
+            return FindTab(UniqueOverflowTab);
+        return selected;
     }
+
+    private string ConfiguredDestination(StashItem item)
+    {
+        if (item.AffinityOnly) return "";
+        if (item.IsJewel && (item.Rarity != Rarity.Unique || RouteUniqueJewels) && !string.IsNullOrEmpty(JewelTab)) return JewelTab;
+        if (item.Rarity == Rarity.Unique) return UniqueCollectionTab;
+        if (item.Rarity == Rarity.Rare && item.IsEquipment) return RareDumpTab;
+        return CanChooseCategoryTab(item.Category) && CategoryTabs.TryGetValue(item.Category, out string? destination) ? destination ?? "" : "";
+    }
+
+    internal bool DestinationAvailable(StashItem item) => string.IsNullOrEmpty(ConfiguredDestination(item)) || FirstTab(item) != null;
 
     internal StashTab? FallbackTab(StashItem item, StashTab? first)
     {
@@ -198,6 +218,7 @@ internal sealed record StashItem(nint Address, string Name, string Path, Rarity 
         return !Path.Contains("Quest", StringComparison.OrdinalIgnoreCase)
             && Path.StartsWith("Metadata/Items/", StringComparison.OrdinalIgnoreCase)
             && settings.Enabled(Category)
+            && settings.DestinationAvailable(this)
             && (Rarity != Rarity.Unique || (settings.TransferUniques && (!settings.ProtectUniques || AffinityOnly
                 || settings.FirstTab(this) != null || settings.FallbackTab(this, null) != null)))
             && (!settings.OnlyStackable || Stackable)

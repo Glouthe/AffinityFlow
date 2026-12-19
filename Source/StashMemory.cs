@@ -39,11 +39,11 @@ internal sealed class StashMemory
         internal Point Center => new(Bounds.Left + Bounds.Width / 2, Bounds.Top + Bounds.Height / 2);
     }
 
-    internal bool TryReadFrame(out Frame frame, out string reason)
+    internal bool TryReadFrame(out Frame frame, out string reason, bool discoveryOnly = false)
     {
         frame = default;
         reason = "Open the personal stash and inventory in PoE2.";
-        if (Core.States.GameCurrentState != GameStateTypes.InGameState || !Core.Process.Foreground)
+        if (Core.States.GameCurrentState != GameStateTypes.InGameState || (!Core.Process.Foreground && !(discoveryOnly && Core.IsSettingsMenuOpen)))
         {
             return false;
         }
@@ -52,7 +52,7 @@ internal sealed class StashMemory
             reason = "Use PoE2's keyboard and mouse mode.";
             return false;
         }
-        if (Core.IsSettingsMenuOpen)
+        if (Core.IsSettingsMenuOpen && !discoveryOnly)
         {
             reason = "Close GameHelper settings before using AffinityFlow.";
             return false;
@@ -62,11 +62,11 @@ internal sealed class StashMemory
         var ui = game.GameUi;
         nint window = ClientInput.Foreground(Core.Process.Pid);
         Rectangle client = Core.Process.WindowArea;
-        if (window == 0 || client.Width <= 0 || client.Height <= 0 || ui.Address == 0
+        if ((!discoveryOnly && window == 0) || client.Width <= 0 || client.Height <= 0 || ui.Address == 0
             || ui.CurrencyExchangePanel.IsVisible || ui.WorldMapPanel.IsVisible
-            || !ui.LeftPanel.IsVisible || !ui.RightPanel.IsVisible
+            || !ui.LeftPanel.IsVisible || (!discoveryOnly && !ui.RightPanel.IsVisible)
             || !PluginUiElementReflection.TryGetAbsoluteRect(ui.LeftPanel.Address, out _, out _)
-            || !PluginUiElementReflection.TryGetAbsoluteRect(ui.RightPanel.Address, out _, out _))
+            || (!discoveryOnly && !PluginUiElementReflection.TryGetAbsoluteRect(ui.RightPanel.Address, out _, out _)))
         {
             return false;
         }
@@ -77,7 +77,7 @@ internal sealed class StashMemory
             reason = "GameHelper's inventory data is unavailable.";
             return false;
         }
-        frame = new(window, client, area, ui.LeftPanel.Address, ui.RightPanel.Address, server, ui.Address);
+        frame = new(window, client, area, ui.LeftPanel.Address, ui.RightPanel.IsVisible ? ui.RightPanel.Address : 0, server, ui.Address);
         reason = "";
         return true;
     }
@@ -243,9 +243,12 @@ internal sealed class StashMemory
             && IsPersonalStash(ReadId(ui), UiElementBase.ReadLabelText(marker.Element).Trim());
     }
 
-    internal int ActiveTabIndex(Frame frame)
+    internal int ActiveTabIndex(Frame frame) => TryReadTabLayout(frame, out int active, out _) ? active : -1;
+
+    private bool TryReadTabLayout(Frame frame, out int active, out int count)
     {
-        int active = -1;
+        active = -1;
+        count = 0;
         foreach (int[] path in TabContentPaths)
         {
             nint container = frame.Left;
@@ -269,10 +272,119 @@ internal sealed class StashMemory
                 found = i;
             }
             if (found < 0) continue;
-            if (active >= 0 && active != found) return -1;
+            if (active >= 0 && (active != found || count != tabs.Length)) return false;
             active = found;
+            count = tabs.Length;
         }
-        return active;
+        return active >= 0 && count > active;
+    }
+
+    internal bool TryDiscoverTabs(Frame frame, out StashTab[] tabs, out int expected, out string reason)
+    {
+        tabs = [];
+        expected = 0;
+        reason = "Open your personal stash to detect tabs.";
+        nint stashInventory = TryGetInventories(frame, out var inventories) ? inventories.Stash : 0;
+        if (!TryFindStash(frame, stashInventory, out _) || !TryReadTabLayout(frame, out _, out expected)
+            || !PluginUiElementReflection.TryGetAbsoluteRect(frame.Left, out var panel, out var size)) return false;
+
+        float headerBottom = panel.Y + Math.Min(size.Y * .26f, frame.Client.Height * .18f);
+        float scale = Math.Clamp(frame.Client.Height / 1080f, .65f, 2.5f);
+        var side = ReadSidebarLabels(frame, panel.X, size.X, headerBottom, scale);
+        var top = ReadHeaderLabels(frame, panel.X, panel.Y, size.X, size.Y, headerBottom, scale);
+        if (TryMapTabContainer(side, expected, true, scale, out tabs) ||
+            TabDiscovery.TryMapVisibleRows(side, expected, true, scale, out tabs) ||
+            TryMapTabContainer(top, expected, false, scale, out tabs) ||
+            TabDiscovery.TryMapVisibleRows(top, expected, false, scale, out tabs))
+        {
+            reason = $"Detected {tabs.Length} tab names from the game.";
+            return true;
+        }
+        reason = $"Waiting for all {expected} tab labels. Open the stash side tab list to refresh.";
+        return false;
+    }
+
+    private List<TabLabel> ReadHeaderLabels(Frame frame, float left, float top, float width, float height, float headerBottom, float scale)
+    {
+        var labels = new List<TabLabel>();
+        foreach (var (address, _) in VisibleTree(frame.Left, 700))
+        {
+            if (!PluginUiElementReflection.TryGetAbsoluteRect(address, out var pos, out var size)
+                || pos.X < left || !IsInsideTabStrip(pos.X + size.X, left + width, scale)
+                || pos.Y < top || pos.Y + size.Y > headerBottom || size.X < 4 || size.X > width * .9f
+                || size.Y < 5 || size.Y > height * .12f) continue;
+            string name = UiElementBase.ReadLabelText(address).Trim();
+            var bounds = new Rectangle(frame.Client.Left + (int)MathF.Round(pos.X), frame.Client.Top + (int)MathF.Round(pos.Y),
+                (int)MathF.Round(size.X), (int)MathF.Round(size.Y));
+            if (IsTabLabel(name) && frame.Client.Contains(bounds)) labels.Add(new(address, name, bounds));
+        }
+        return labels;
+    }
+
+    private bool TryMapTabContainer(IReadOnlyList<TabLabel> labels, int count, bool vertical, float scale, out StashTab[] tabs)
+    {
+        tabs = [];
+        if (labels.Count == 0) return false;
+        var parents = new HashSet<nint>();
+        foreach (var label in labels)
+        {
+            nint current = label.Address;
+            for (int depth = 0; depth < 5 && TryReadRawUi(current, out var element); depth++)
+            {
+                current = element.ParentPtr;
+                if (current == 0) break;
+                parents.Add(current);
+            }
+        }
+
+        string[]? result = null;
+        int bestEvidence = 0;
+        foreach (nint parent in parents)
+        {
+            if (!TryReadRawUi(parent, out var container)) continue;
+            var children = ReadVector<nint>(container.ChildrensPtr, 512);
+            if (children.Length != count) continue;
+            var names = new List<string>(count);
+            var anchors = new List<TabLabel>();
+            foreach (nint child in children)
+            {
+                if (!TryReadTabName(child, out string name, out var members)) break;
+                names.Add(name);
+                var visible = labels.Where(label => members.Contains(label.Address) && label.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(label => label.Bounds.Width * label.Bounds.Height).ToArray();
+                if (visible.Length > 0) anchors.Add(visible[0]);
+            }
+            if (names.Count != count || anchors.Count < Math.Min(2, count) || !TabDiscovery.Ordered(anchors, vertical, scale)) continue;
+            if (anchors.Count < bestEvidence) continue;
+            if (anchors.Count == bestEvidence && result != null && !result.SequenceEqual(names, StringComparer.OrdinalIgnoreCase)) return false;
+            bestEvidence = anchors.Count;
+            result = names.ToArray();
+        }
+        if (result == null) return false;
+        tabs = result.Select((name, index) => new StashTab(name, index)).ToArray();
+        return true;
+    }
+
+    private bool TryReadTabName(nint root, out string name, out HashSet<nint> members)
+    {
+        name = "";
+        members = [];
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<(nint Address, int Depth)>();
+        pending.Enqueue((root, 0));
+        while (pending.TryDequeue(out var node))
+        {
+            if (members.Count >= 32 || !TryReadRawUi(node.Address, out var element)) return false;
+            if (!members.Add(node.Address)) continue;
+            string label = UiElementBase.ReadLabelText(node.Address).Trim();
+            if (IsTabLabel(label)) names.Add(label);
+            if (names.Count > 1) return false;
+            if (node.Depth >= 3) continue;
+            foreach (nint child in ReadVector<nint>(element.ChildrensPtr, 32)) pending.Enqueue((child, node.Depth + 1));
+        }
+        if (names.Count != 1) return false;
+        name = names.First();
+        return true;
     }
 
     internal bool TryFindTabHeader(Frame frame, string? name, Point? hovered, out TabHeader header)
@@ -322,30 +434,38 @@ internal sealed class StashMemory
         string? name, Point? hovered, out TabHeader header)
     {
         header = default;
+        float scale = Math.Clamp(frame.Client.Height / 1080f, .65f, 2.5f);
+        if (hovered is { } pointer && (pointer.X < frame.Client.Left + stashLeft + stashWidth * .75f
+            || pointer.X > frame.Client.Left + stashLeft + stashWidth * 1.65f)) return false;
+        var rows = ReadSidebarLabels(frame, stashLeft, stashWidth, headerBottom, scale)
+            .Select(label => new TabHeader(label.Name, label.Bounds)).ToArray();
+        return TryMatchSidebarRow(rows, name, hovered, scale, out header);
+    }
+
+    private List<TabLabel> ReadSidebarLabels(Frame frame, float stashLeft, float stashWidth, float headerBottom, float scale)
+    {
         float minX = stashLeft + stashWidth * .75f;
         float stashRight = stashLeft + stashWidth;
         float maxX = stashLeft + stashWidth * 1.65f;
-        float scale = Math.Clamp(frame.Client.Height / 1080f, .65f, 2.5f);
-        if (PluginUiElementReflection.TryGetAbsoluteRect(frame.Right, out var inventory, out _))
+        if (frame.Right != 0 && PluginUiElementReflection.TryGetAbsoluteRect(frame.Right, out var inventory, out _))
             maxX = Math.Min(maxX, inventory.X);
-        if (hovered is { } pointer && (pointer.X < frame.Client.Left + minX || pointer.X > frame.Client.Left + maxX))
-            return false;
 
-        var rows = new List<TabHeader>();
+        var rows = new List<TabLabel>();
         foreach (var (address, _) in VisibleTree(frame.Root, 2500))
         {
-            string label = UiElementBase.ReadLabelText(address).Trim();
-            if (!IsTabLabel(label) || !PluginUiElementReflection.TryGetAbsoluteRect(address, out var pos, out var size)
+            if (!PluginUiElementReflection.TryGetAbsoluteRect(address, out var pos, out var size)
                 || pos.X < minX || pos.X + size.X > maxX || size.X < 4 || size.X > stashWidth * .65f
                 || size.Y < 7 * scale || size.Y > 36 * scale
                 || !ClearsTabListToggle(pos.X, pos.Y, stashRight, headerBottom, scale))
                 continue;
 
+            string label = UiElementBase.ReadLabelText(address).Trim();
+            if (!IsTabLabel(label)) continue;
             var bounds = new Rectangle(frame.Client.Left + (int)MathF.Round(pos.X),
                 frame.Client.Top + (int)MathF.Round(pos.Y), (int)MathF.Round(size.X), (int)MathF.Round(size.Y));
-            if (frame.Client.Contains(bounds)) rows.Add(new(label, bounds));
+            if (frame.Client.Contains(bounds)) rows.Add(new(address, label, bounds));
         }
-        return TryMatchSidebarRow(rows, name, hovered, scale, out header);
+        return rows;
     }
 
     internal static bool TryMatchSidebarRow(IReadOnlyList<TabHeader> rows, string? name, Point? hovered, float scale, out TabHeader result)
@@ -381,8 +501,11 @@ internal sealed class StashMemory
     private static bool IsTabLabel(string label) =>
         label.Length is > 0 and <= 64 && !label.Any(char.IsControl)
         && !label.Equals("Stash", StringComparison.OrdinalIgnoreCase)
+        && !label.Equals("Personal Stash", StringComparison.OrdinalIgnoreCase)
+        && !label.Equals("Inventory", StringComparison.OrdinalIgnoreCase)
         && !label.Equals("Search", StringComparison.OrdinalIgnoreCase)
-        && !label.Equals("Stash Tab Settings", StringComparison.OrdinalIgnoreCase);
+        && !label.Equals("Stash Tab Settings", StringComparison.OrdinalIgnoreCase)
+        && !label.StartsWith("Click to ", StringComparison.OrdinalIgnoreCase);
 
     internal Dictionary<nint, Slot> VisibleSlots(nint panel, Frame frame, IReadOnlyDictionary<nint, int[]> items)
     {
@@ -440,7 +563,10 @@ internal sealed class StashMemory
     }
 
     private bool TryReadUi(nint address, out UiElementBaseOffset ui) =>
-        TryRead(address, out ui) && (ui.Self == address || ui.Self == 0) && UiElementBaseFuncs.IsVisibleChecker(ui.Flags);
+        TryReadRawUi(address, out ui) && UiElementBaseFuncs.IsVisibleChecker(ui.Flags);
+
+    private bool TryReadRawUi(nint address, out UiElementBaseOffset ui) =>
+        TryRead(address, out ui) && (ui.Self == address || ui.Self == 0);
 
     private string ReadId(UiElementBaseOffset ui) =>
         ui.StringIdPtr.Length is > 0 and <= 128 && ui.StringIdPtr.Capacity >= ui.StringIdPtr.Length

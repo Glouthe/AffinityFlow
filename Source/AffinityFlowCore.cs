@@ -41,6 +41,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
     private string status = "";
     private string[] preview = [];
     private long showUntil;
+    private long nextTabDiscovery;
+    private string tabDiscoveryStatus = "Open your personal stash to detect tabs.";
 
     public override string GetDescription() =>
         "Configurable inventory-to-stash transfers with category filters, named destinations and fast affinity routing.";
@@ -73,6 +75,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         if (lastSaved == null && !File.Exists(SettingsPath)) SaveSettings();
         previousHotkey = ClientInput.IsDown(Settings.Hotkey);
         status = "";
+        tabDiscoveryStatus = "Open your personal stash to detect tabs.";
+        nextTabDiscovery = 0;
         preview = [];
         showUntil = 0;
     }
@@ -106,7 +110,12 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         int number = Settings.Hotkey - 0x70 + 1;
         ImGui.TextUnformatted($"Open your stash and inventory, then press F{number} to transfer.");
         ImGui.TextUnformatted($"Shift+F{number} previews the selection. F{number} or Esc stops a transfer.");
-        ImGui.TextWrapped($"To register a destination, click a stash tab in the game, hover the same tab name in the header or side list, then press Ctrl+F{number}. Use unique tab names. Register again if tabs are moved or renamed.");
+        ImGui.TextWrapped($"Tabs are detected automatically from your personal stash. Use the side tab list if the game hides tab labels. Ctrl+F{number} is available for manual registration.");
+        ImGui.Checkbox("Automatically detect stash tabs##AffinityFlow", ref Settings.AutoDiscoverTabs);
+        if (Settings.AutoDiscoverTabs) RefreshDetectedTabs(Environment.TickCount64);
+        ImGui.SliderInt("Tab detection interval (ms)##AffinityFlow", ref Settings.TabDiscoveryIntervalMs, 200, 3000);
+        if (ImGui.Button("Detect tabs now##AffinityFlow")) RefreshDetectedTabs(Environment.TickCount64, force: true);
+        ImGui.TextWrapped(tabDiscoveryStatus);
         if (ImGui.BeginCombo("Transfer key##AffinityFlow", $"F{number}"))
         {
             for (int key = 1; key <= 12; key++)
@@ -162,7 +171,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
         if (ImGui.TreeNode($"Registered tabs ({Settings.StashTabs.Count})##AffinityFlow"))
         {
-            ImGui.TextWrapped("Remove individual tabs or clear the list to reset the saved names, positions and assignments.");
+            ImGui.TextWrapped("Detected names and positions refresh when the stash changes. Clearing the list also clears assignments. With automatic detection enabled, the tab names return on the next scan.");
             foreach (var tab in Settings.StashTabs.OrderBy(tab => tab.Index).ToArray())
             {
                 ImGui.PushID(tab.Name);
@@ -208,7 +217,8 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 
     private void DrawTabChoice(string label, string automatic, ref string value)
     {
-        if (!ImGui.BeginCombo($"{label}##AffinityFlow", string.IsNullOrEmpty(value) ? automatic : value)) return;
+        string selected = string.IsNullOrEmpty(value) ? automatic : Settings.FindTab(value) != null ? value : value + " (missing)";
+        if (!ImGui.BeginCombo($"{label}##AffinityFlow", selected)) return;
         if (ImGui.Selectable(automatic, string.IsNullOrEmpty(value))) value = "";
         foreach (var tab in Settings.StashTabs.Where(tab => tab != null).OrderBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -233,6 +243,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         long now = Environment.TickCount64;
         try
         {
+            if (!running && Settings.AutoDiscoverTabs) RefreshDetectedTabs(now);
             if (running)
             {
                 if (justPressed || ClientInput.IsDown(ClientInput.Escape))
@@ -266,6 +277,33 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         }
     }
 
+    private void RefreshDetectedTabs(long now, bool force = false)
+    {
+        if (running || (!force && now < nextTabDiscovery)) return;
+        nextTabDiscovery = now + Settings.TabDiscoveryIntervalMs;
+        try
+        {
+            if (!memory.TryReadFrame(out var discoveryFrame, out string reason, discoveryOnly: true))
+            {
+                tabDiscoveryStatus = reason;
+                return;
+            }
+            if (!memory.TryDiscoverTabs(discoveryFrame, out var tabs, out _, out reason))
+            {
+                tabDiscoveryStatus = reason;
+                return;
+            }
+            bool changed = Settings.ReplaceDetectedTabs(tabs);
+            int duplicates = tabs.Length - Settings.StashTabs.Count;
+            tabDiscoveryStatus = duplicates == 0 ? reason : $"Detected {tabs.Length} tabs; {duplicates} duplicate-name tabs excluded. Rename duplicates for direct routing.";
+            if (changed) SaveSettings();
+        }
+        catch (Exception)
+        {
+            tabDiscoveryStatus = "Stash tab data is temporarily unavailable. Waiting for the next scan.";
+        }
+    }
+
     private void CaptureTab()
     {
         preview = [];
@@ -291,6 +329,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 
     private void Start(bool previewOnly, long now)
     {
+        if (Settings.AutoDiscoverTabs) RefreshDetectedTabs(now, force: true);
         preview = [];
         remaining.Clear();
         moved = 0;

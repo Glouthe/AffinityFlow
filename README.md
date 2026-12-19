@@ -8,12 +8,12 @@ Add https://github.com/Glouthe/AffinityFlow in GameHelper's Plugins > Add from G
 
 Open your personal stash and inventory. F3 transfers the enabled categories, Shift+F3 previews the item and route list, and F3 or Esc stops a running transfer. The hotkey is configurable.
 
-## Registering stash tabs
+## Automatic stash tab detection
 
-1. Close GameHelper settings, open personal stash and click the destination tab in the game.
-2. Hover the same tab name on the top strip or side list and press Ctrl+F3 (or Ctrl with your configured transfer key).
+1. Open your personal stash. AffinityFlow automatically refreshes names and positions from the UI; open the side tab list when the client hides labels.
+2. Manual registration is still available: click a tab, hover its name and press Ctrl+F3 (or Ctrl with your configured transfer key).
 3. Open AffinityFlow settings and select the registered destination for jewels, rare equipment, unique collection, unique overflow, or optional item categories.
-4. In Registered tabs, remove individual names or clear the list to remove all saved names, positions and destination assignments. Use unique tab names and register tabs again after reordering or renaming them.
+4. In Registered tabs, remove individual names or clear the list to remove all saved names, positions and destination assignments. Use unique tab names. Reordering refreshes positions automatically; a renamed or duplicate destination is marked missing so it can be reassigned.
 
 The game receives normal Ctrl-click for affinity transfers. Maps and tablets always use that route. Explicit destinations use a verified tab and Ctrl+Shift-click. The plugin stops on user input or when inventory/stash verification fails.
 
@@ -30,3 +30,4 @@ Build with the .NET 10 SDK and an extracted GameHelper installation.
     dotnet build Source/AffinityFlow.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.1.0
 
 The Publish release workflow builds against the selected GameHelper version and creates a versioned GitHub release. Local game settings are excluded.
+
