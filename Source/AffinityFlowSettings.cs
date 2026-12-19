@@ -78,7 +78,7 @@ public sealed class AffinityFlowSettings : IPSettings
         or TransferCategory.RareEquipment or TransferCategory.UniqueEquipment);
 
     internal StashTab? FindTab(string name) =>
-        StashTabs.FirstOrDefault(tab => tab != null && tab.Index >= 0
+        StashTabs.FirstOrDefault(tab => tab != null && tab.CanReceiveItems
             && string.Equals(tab.Name, name, StringComparison.OrdinalIgnoreCase));
 
     internal void RegisterTab(StashTab tab)
@@ -164,7 +164,11 @@ public sealed class AffinityFlowSettings : IPSettings
         value.Split([',', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 }
 
-public sealed record StashTab(string Name, int Index);
+public sealed record StashTab(string Name, int Index)
+{
+    internal bool CanReceiveItems => Index >= 0 && !Name.EndsWith("(Unavailable)", StringComparison.OrdinalIgnoreCase)
+        && !Name.EndsWith("(Remove-only)", StringComparison.OrdinalIgnoreCase);
+}
 
 internal sealed record StashItem(nint Address, string Name, string Path, Rarity Rarity, int Count, bool Stackable, int[] Cells)
 {

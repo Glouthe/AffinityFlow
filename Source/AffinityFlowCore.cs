@@ -220,7 +220,7 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
         string selected = string.IsNullOrEmpty(value) ? automatic : Settings.FindTab(value) != null ? value : value + " (missing)";
         if (!ImGui.BeginCombo($"{label}##AffinityFlow", selected)) return;
         if (ImGui.Selectable(automatic, string.IsNullOrEmpty(value))) value = "";
-        foreach (var tab in Settings.StashTabs.Where(tab => tab != null).OrderBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var tab in Settings.StashTabs.Where(tab => tab != null && tab.CanReceiveItems).OrderBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (ImGui.Selectable(tab.Name, value.Equals(tab.Name, StringComparison.OrdinalIgnoreCase))) value = tab.Name;
         }
@@ -295,7 +295,10 @@ public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
             }
             bool changed = Settings.ReplaceDetectedTabs(tabs);
             int duplicates = tabs.Length - Settings.StashTabs.Count;
-            tabDiscoveryStatus = duplicates == 0 ? reason : $"Detected {tabs.Length} tabs; {duplicates} duplicate-name tabs excluded. Rename duplicates for direct routing.";
+            int unavailable = Settings.StashTabs.Count(tab => !tab.CanReceiveItems);
+            tabDiscoveryStatus = $"Detected {tabs.Length} tabs · {Settings.StashTabs.Count - unavailable} available destinations";
+            if (duplicates > 0) tabDiscoveryStatus += $" · {duplicates} duplicate-name tabs excluded";
+            if (unavailable > 0) tabDiscoveryStatus += $" · {unavailable} unavailable";
             if (changed) SaveSettings();
         }
         catch (Exception)
