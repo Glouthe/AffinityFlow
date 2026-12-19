@@ -1,7 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 
-namespace Stashie;
+namespace AffinityFlow;
 
 internal static class ClientInput
 {

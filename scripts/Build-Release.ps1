@@ -31,10 +31,11 @@ if (Test-Path "$root/Localization") { Copy-Item "$root/Localization" $stage -Rec
 $descriptions = @{
     LootValuePlus = 'Market prices, Ritual and Runeshape rewards, stash and backpack totals.'
     RemnantRunes = 'Expedition rune priorities and propagation recipe guidance.'
-    Stashie = 'Inventory-to-stash routing with configurable tabs and affinities.'
+    AffinityFlow = 'Configurable inventory-to-stash transfers, category filters, named destinations and affinity routing.'
 }
 $manifest = [ordered]@{name=$name; version=$Version; repository="https://github.com/$Repository"; gameHelper=@{min=$hostVersion}; description=$descriptions[$name]}
 if ($name -eq 'LootValuePlus') { $manifest.conflicts = @('RitualHelper','LootValue','LootValueTest') }
+if ($name -eq 'AffinityFlow') { $manifest.conflicts = @('Stashie') }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content "$stage/plugin.json" -Encoding utf8NoBOM
 Copy-Item "$stage/plugin.json" "$output/plugin.json"
 Compress-Archive -Path "$stage/*" -DestinationPath "$output/$name-v$Version.zip" -CompressionLevel Optimal -Force

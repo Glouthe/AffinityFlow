@@ -5,12 +5,12 @@ using GameHelper;
 using GameHelper.Plugin;
 using ImGuiNET;
 
-namespace Stashie;
+namespace AffinityFlow;
 
-public sealed class StashieCore : PCore<StashieSettings>
+public sealed class AffinityFlowCore : PCore<AffinityFlowSettings>
 {
     private enum Phase { Locate, SelectTab, VerifyTab, VerifyArrow, Hover, Confirm }
-    private sealed record TransferOrder(StashItem Item, StashTab? Tab, bool MayFallback);
+    private sealed record TransferOrder(StashItem Item, StashTab? Tab, bool MayFallback, int Retries = 0);
     private static readonly JsonSerializerOptions JsonOptions = new() { IncludeFields = true, WriteIndented = true };
     private readonly StashMemory memory = new();
     private readonly Queue<TransferOrder> pending = new();
@@ -43,7 +43,10 @@ public sealed class StashieCore : PCore<StashieSettings>
     private long showUntil;
 
     public override string GetDescription() =>
-        "Moves eligible inventory items to your stash with F3. Uses Path of Exile 2 tab affinities.";
+        "Configurable inventory-to-stash transfers with category filters, named destinations and fast affinity routing.";
+
+    public override IReadOnlyCollection<string> ConflictsWith => new[] { "Stashie" };
+    public override int ConflictPriority => 110;
 
     public override void OnEnable(bool isGameOpened)
     {
@@ -51,18 +54,23 @@ public sealed class StashieCore : PCore<StashieSettings>
         lastSaved = null;
         try
         {
-            if (File.Exists(SettingsPath))
+            string pluginParent = Path.GetDirectoryName(Path.GetFullPath(DllDirectory)) ?? "";
+            string legacyPath = Path.Combine(pluginParent, "Stashie", "config", "settings.json");
+            string path = File.Exists(SettingsPath) ? SettingsPath : legacyPath;
+            if (File.Exists(path))
             {
-                string json = File.ReadAllText(SettingsPath);
-                Settings = JsonSerializer.Deserialize<StashieSettings>(json, JsonOptions) ?? new();
-                lastSaved = json;
+                string json = File.ReadAllText(path);
+                Settings = JsonSerializer.Deserialize<AffinityFlowSettings>(json, JsonOptions) ?? new();
+                if (path == SettingsPath) lastSaved = json;
+                else if (Settings.ConfirmationMs == 1800) Settings.ConfirmationMs = 450;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            Console.WriteLine($"[Stashie] Settings could not be loaded: {ex.Message}");
+            Console.WriteLine($"[AffinityFlow] Settings could not be loaded: {ex.Message}");
         }
         Settings.Normalize();
+        if (lastSaved == null && !File.Exists(SettingsPath)) SaveSettings();
         previousHotkey = ClientInput.IsDown(Settings.Hotkey);
         status = "";
         preview = [];
@@ -89,7 +97,7 @@ public sealed class StashieCore : PCore<StashieSettings>
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Console.WriteLine($"[Stashie] Settings could not be saved: {ex.Message}");
+            Console.WriteLine($"[AffinityFlow] Settings could not be saved: {ex.Message}");
         }
     }
 
@@ -98,12 +106,12 @@ public sealed class StashieCore : PCore<StashieSettings>
         int number = Settings.Hotkey - 0x70 + 1;
         ImGui.TextUnformatted($"Open your stash and inventory, then press F{number} to transfer.");
         ImGui.TextUnformatted($"Shift+F{number} previews the selection. F{number} or Esc stops a transfer.");
-        ImGui.TextWrapped($"Select a stash tab in game, hover its name and press Ctrl+F{number} to register it.");
-        if (ImGui.BeginCombo("Transfer key##Stashie", $"F{number}"))
+        ImGui.TextWrapped($"To register a destination, click a stash tab in the game, hover the same tab name in the header or side list, then press Ctrl+F{number}. Use unique tab names. Register again if tabs are moved or renamed.");
+        if (ImGui.BeginCombo("Transfer key##AffinityFlow", $"F{number}"))
         {
             for (int key = 1; key <= 12; key++)
             {
-                if (ImGui.Selectable($"F{key}##Stashie", key == number))
+                if (ImGui.Selectable($"F{key}##AffinityFlow", key == number))
                 {
                     Settings.Hotkey = 0x70 + key - 1;
                     previousHotkey = ClientInput.IsDown(Settings.Hotkey);
@@ -111,36 +119,96 @@ public sealed class StashieCore : PCore<StashieSettings>
             }
             ImGui.EndCombo();
         }
-        ImGui.SliderInt("Keep rightmost inventory columns##Stashie", ref Settings.ProtectedColumns, 0, 12);
-        ImGui.Checkbox("Keep uniques without a configured destination##Stashie", ref Settings.ProtectUniques);
-        ImGui.Checkbox("Only transfer stackable items##Stashie", ref Settings.OnlyStackable);
-        ImGui.InputTextWithHint("Include##Stashie", "Blank = all eligible, commas separate terms", ref Settings.Include, 1024);
-        ImGui.InputTextWithHint("Keep##Stashie", "Names or item paths, separated by commas", ref Settings.Protect, 1024);
+        ImGui.SliderInt("Keep rightmost inventory columns##AffinityFlow", ref Settings.ProtectedColumns, 0, 12);
+        ImGui.Checkbox("Keep uniques without a configured destination##AffinityFlow", ref Settings.ProtectUniques);
+        ImGui.Checkbox("Transfer unique items (all categories)##AffinityFlow", ref Settings.TransferUniques);
+        ImGui.Checkbox("Only transfer stackable items##AffinityFlow", ref Settings.OnlyStackable);
+        ImGui.InputTextWithHint("Include##AffinityFlow", "Blank = all eligible, commas separate terms", ref Settings.Include, 1024);
+        ImGui.InputTextWithHint("Keep##AffinityFlow", "Names or item paths, separated by commas", ref Settings.Protect, 1024);
         ImGui.Separator();
+        if (ImGui.CollapsingHeader("Transfer categories##AffinityFlow", ImGuiTreeNodeFlags.DefaultOpen))
+        {
+            ImGui.TextWrapped("Unchecked categories stay in your inventory. Waystones and tablets use the game's affinity routing.");
+            if (ImGui.SmallButton("Enable all##categories")) Settings.DisabledCategories.Clear();
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Disable all##categories")) Settings.DisabledCategories = Enum.GetValues<TransferCategory>().ToHashSet();
+            foreach (var category in Enum.GetValues<TransferCategory>())
+            {
+                bool allow = Settings.Enabled(category);
+                if (ImGui.Checkbox($"{CategoryLabel(category)}##category-{category}", ref allow))
+                {
+                    if (allow) Settings.DisabledCategories.Remove(category);
+                    else Settings.DisabledCategories.Add(category);
+                }
+            }
+        }
+        ImGui.Separator();
+        ImGui.TextUnformatted("Stash destinations");
         DrawTabChoice("Rare equipment dump tab", "Use game affinity", ref Settings.RareDumpTab);
         DrawTabChoice("Jewel tab", "Use normal routing", ref Settings.JewelTab);
-        ImGui.Checkbox("Route unique jewels to Jewel tab##Stashie", ref Settings.RouteUniqueJewels);
+        ImGui.Checkbox("Route unique jewels to Jewel tab##AffinityFlow", ref Settings.RouteUniqueJewels);
         DrawTabChoice("Unique Collection tab", "Use game affinity", ref Settings.UniqueCollectionTab);
         DrawTabChoice("Unique overflow tab", "Leave in inventory", ref Settings.UniqueOverflowTab);
-        ImGui.Checkbox("Use left/right arrows for hidden tabs##Stashie", ref Settings.UseArrowNavigation);
-        ImGui.SliderInt("Tab arrow batch size##Stashie", ref Settings.TabArrowBatchSize, 1, 32);
-        ImGui.Checkbox("Use dump tab after other affinity failures##Stashie", ref Settings.DumpFailedAffinities);
+        if (ImGui.TreeNode("Optional category destinations##AffinityFlow"))
+        {
+            foreach (var category in Enum.GetValues<TransferCategory>().Where(AffinityFlowSettings.CanChooseCategoryTab))
+            {
+                string destination = Settings.CategoryTabs.GetValueOrDefault(category) ?? "";
+                DrawTabChoice(CategoryLabel(category), "Use game affinity", ref destination);
+                if (string.IsNullOrEmpty(destination)) Settings.CategoryTabs.Remove(category);
+                else Settings.CategoryTabs[category] = destination;
+            }
+            ImGui.TreePop();
+        }
+        if (ImGui.TreeNode($"Registered tabs ({Settings.StashTabs.Count})##AffinityFlow"))
+        {
+            ImGui.TextWrapped("Remove individual tabs or clear the list to reset the saved names, positions and assignments.");
+            foreach (var tab in Settings.StashTabs.OrderBy(tab => tab.Index).ToArray())
+            {
+                ImGui.PushID(tab.Name);
+                ImGui.TextUnformatted($"#{tab.Index + 1}  {tab.Name}");
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Remove")) { Settings.RemoveTab(tab.Name); SaveSettings(); }
+                ImGui.PopID();
+            }
+            if (ImGui.Button("Clear all registered tabs##AffinityFlow")) ImGui.OpenPopup("Reset registered tabs##AffinityFlow");
+            if (ImGui.BeginPopupModal("Reset registered tabs##AffinityFlow", ImGuiWindowFlags.AlwaysAutoResize))
+            {
+                ImGui.TextUnformatted("Clear the tab list and all destination assignments?");
+                if (ImGui.Button("Clear")) { Settings.ClearTabs(); SaveSettings(); ImGui.CloseCurrentPopup(); }
+                ImGui.SameLine();
+                if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
+                ImGui.EndPopup();
+            }
+            ImGui.TreePop();
+        }
+        ImGui.Checkbox("Use left/right arrows for hidden tabs##AffinityFlow", ref Settings.UseArrowNavigation);
+        ImGui.SliderInt("Tab arrow batch size##AffinityFlow", ref Settings.TabArrowBatchSize, 1, 32);
+        ImGui.Checkbox("Use dump tab after other affinity failures##AffinityFlow", ref Settings.DumpFailedAffinities);
         ImGui.Separator();
-        if (ImGui.Button("Fast##Stashie")) Settings.SetSpeedPreset(fast: true);
+        ImGui.TextUnformatted("Transfer speed");
+        if (ImGui.Button("Turbo##AffinityFlow")) Settings.SetSpeedPreset(0);
         ImGui.SameLine();
-        if (ImGui.Button("Balanced##Stashie")) Settings.SetSpeedPreset(fast: false);
-        ImGui.SliderInt("Start delay (ms)##Stashie", ref Settings.StartDelayMs, 0, 250);
-        ImGui.SliderInt("Hover before click (ms)##Stashie", ref Settings.MoveDelayMs, 0, 250);
-        ImGui.SliderInt("Check for transfer every (ms)##Stashie", ref Settings.ConfirmationPollMs, 10, 150);
-        ImGui.SliderInt("Pause between items (ms)##Stashie", ref Settings.BetweenItemsDelayMs, 0, 250);
-        ImGui.SliderInt("Transfer timeout (ms)##Stashie", ref Settings.ConfirmationMs, 600, 4000);
-        ImGui.Checkbox("Restore mouse position##Stashie", ref Settings.RestoreCursor);
+        if (ImGui.Button("Balanced##AffinityFlow")) Settings.SetSpeedPreset(1);
+        ImGui.SameLine();
+        if (ImGui.Button("High latency##AffinityFlow")) Settings.SetSpeedPreset(2);
+        ImGui.SliderInt("Start delay (ms)##AffinityFlow", ref Settings.StartDelayMs, 0, 250);
+        ImGui.SliderInt("Hover before click (ms)##AffinityFlow", ref Settings.MoveDelayMs, 0, 250);
+        ImGui.SliderInt("Check for transfer every (ms)##AffinityFlow", ref Settings.ConfirmationPollMs, 5, 150);
+        ImGui.SliderInt("Pause between items (ms)##AffinityFlow", ref Settings.BetweenItemsDelayMs, 0, 250);
+        ImGui.SliderInt("Transfer timeout (ms)##AffinityFlow", ref Settings.ConfirmationMs, 80, 4000);
+        ImGui.SliderInt("Tab hover delay (ms)##AffinityFlow", ref Settings.TabMoveDelayMs, 0, 250);
+        ImGui.SliderInt("Tab navigation timeout (ms)##AffinityFlow", ref Settings.TabConfirmationMs, 100, 4000);
+        ImGui.SliderInt("Arrow settle time (ms)##AffinityFlow", ref Settings.ArrowSettleMs, 10, 250);
+        ImGui.SliderInt("Retry unchanged item##AffinityFlow", ref Settings.TransferRetries, 0, 2);
+        ImGui.TextWrapped("The timeout is only used when a transfer does not confirm. Successful transfers move on immediately.");
+        ImGui.Checkbox("Restore mouse position##AffinityFlow", ref Settings.RestoreCursor);
         if (!string.IsNullOrEmpty(status)) ImGui.TextWrapped(status);
     }
 
     private void DrawTabChoice(string label, string automatic, ref string value)
     {
-        if (!ImGui.BeginCombo($"{label}##Stashie", string.IsNullOrEmpty(value) ? automatic : value)) return;
+        if (!ImGui.BeginCombo($"{label}##AffinityFlow", string.IsNullOrEmpty(value) ? automatic : value)) return;
         if (ImGui.Selectable(automatic, string.IsNullOrEmpty(value))) value = "";
         foreach (var tab in Settings.StashTabs.Where(tab => tab != null).OrderBy(tab => tab.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -148,6 +216,14 @@ public sealed class StashieCore : PCore<StashieSettings>
         }
         ImGui.EndCombo();
     }
+
+    private static string CategoryLabel(TransferCategory category) => category switch
+    {
+        TransferCategory.Waystones => "Maps / Waystones", TransferCategory.Tablets => "Precursor tablets",
+        TransferCategory.NormalMagicEquipment => "Normal / magic equipment", TransferCategory.RareEquipment => "Rare equipment",
+        TransferCategory.UniqueEquipment => "Unique equipment", TransferCategory.FlasksAndCharms => "Flasks / charms",
+        TransferCategory.Socketables => "Runes / socketables", TransferCategory.Other => "Other items", _ => category.ToString()
+    };
 
     public override void DrawUI()
     {
@@ -181,7 +257,7 @@ public sealed class StashieCore : PCore<StashieSettings>
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Stashie] {ex}");
+            Console.WriteLine($"[AffinityFlow] {ex}");
             Finish("Stopped because GameHelper's stash or inventory data could not be read.");
         }
         if (Core.Process.Foreground && !Core.IsSettingsMenuOpen && (running || now < showUntil))
@@ -208,10 +284,9 @@ public sealed class StashieCore : PCore<StashieSettings>
             Show("The active tab could not be verified. Select the tab and try again.");
             return;
         }
-        Settings.StashTabs.RemoveAll(tab => tab == null || tab.Name.Equals(header.Name, StringComparison.OrdinalIgnoreCase));
-        Settings.StashTabs.Add(new(header.Name, index));
+        Settings.RegisterTab(new(header.Name, index));
         SaveSettings();
-        Show($"Registered {header.Name}. Select its role in Stashie settings.");
+        Show($"Registered #{index + 1} {header.Name}. Select its destination role in AffinityFlow settings.");
     }
 
     private void Start(bool previewOnly, long now)
@@ -247,8 +322,8 @@ public sealed class StashieCore : PCore<StashieSettings>
         }
 
         Settings.Normalize();
-        string[] include = StashieSettings.Terms(Settings.Include);
-        string[] protect = StashieSettings.Terms(Settings.Protect);
+        string[] include = AffinityFlowSettings.Terms(Settings.Include);
+        string[] protect = AffinityFlowSettings.Terms(Settings.Protect);
         var candidates = grid.Items
             .OrderBy(entry => entry.Value[0])
             .Select(entry => StashMemory.Describe(entry.Key, entry.Value))
@@ -264,7 +339,7 @@ public sealed class StashieCore : PCore<StashieSettings>
         if (previewOnly || plan.Length == 0)
         {
             preview = plan.Take(8).Select(order =>
-                $"{order.Item.Count} × {order.Item.Name} → {order.Tab?.Name ?? "Affinity"}")
+                $"{order.Item.Count} × {order.Item.Name} [{CategoryLabel(order.Item.Category)}] → {order.Tab?.Name ?? "Affinity"}")
                 .Concat(plan.Length > 8 ? [$"+ {plan.Length - 8} more"] : Array.Empty<string>()).ToArray();
             Show(summary);
             return;
@@ -379,7 +454,7 @@ public sealed class StashieCore : PCore<StashieSettings>
                 if (active >= 0 && active != arrowLastIndex)
                 {
                     arrowLastIndex = active;
-                    arrowStableAfter = now + 80;
+                    arrowStableAfter = now + Settings.ArrowSettleMs;
                 }
                 nextUpdate = now + Settings.ConfirmationPollMs;
             }
@@ -400,20 +475,7 @@ public sealed class StashieCore : PCore<StashieSettings>
             }
             if (phase == Phase.SelectTab)
             {
-                if (!memory.TryFindTabHeader(frame, destination.Name, null, out var freshHeader)
-                    || freshHeader != tabHeader)
-                {
-                    SkipTab(order, now);
-                    return;
-                }
-                if (!ClientInput.Click(frame.Window, tabHeader.Center, transfer: false))
-                {
-                    Finish($"Stopped because the tab click for {destination.Name} could not be verified.");
-                    return;
-                }
-                phase = Phase.VerifyTab;
-                deadline = now + Settings.ConfirmationMs;
-                nextUpdate = now + Math.Max(25, Settings.ConfirmationPollMs);
+                ClickDestination(order, now);
                 return;
             }
             int active = memory.ActiveTabIndex(frame);
@@ -437,7 +499,8 @@ public sealed class StashieCore : PCore<StashieSettings>
                 }
                 expectedCursor = tabHeader.Center;
                 phase = Phase.SelectTab;
-                nextUpdate = now + Settings.MoveDelayMs;
+                nextUpdate = now + Settings.TabMoveDelayMs;
+                if (Settings.TabMoveDelayMs == 0) ClickDestination(order, now);
                 return;
             }
         }
@@ -462,9 +525,38 @@ public sealed class StashieCore : PCore<StashieSettings>
             phase = Phase.Hover;
             nextUpdate = now + Settings.MoveDelayMs;
             status = $"Transferring {item.Name} · {moved} moved";
+            if (Settings.MoveDelayMs == 0) ClickItem(order, now);
             return;
         }
 
+        ClickItem(order, now);
+    }
+
+    private void ClickDestination(TransferOrder order, long now)
+    {
+        if (!memory.TryFindTabHeader(frame, order.Tab!.Name, null, out var freshHeader) || freshHeader != tabHeader)
+        {
+            SkipTab(order, now);
+            return;
+        }
+        if (!ClientInput.Click(frame.Window, tabHeader.Center, transfer: false))
+        {
+            Finish($"Stopped because the tab click for {order.Tab.Name} could not be verified.");
+            return;
+        }
+        phase = Phase.VerifyTab;
+        deadline = now + Settings.TabConfirmationMs;
+        nextUpdate = now + Settings.ConfirmationPollMs;
+    }
+
+    private void ClickItem(TransferOrder order, long now)
+    {
+        StashItem item = order.Item;
+        if (order.Tab != null && memory.ActiveTabIndex(frame) != order.Tab.Index)
+        {
+            SkipTab(order, now);
+            return;
+        }
         if (!memory.MatchesSlot(frame, slot, item.Address)
             || !ClientInput.Click(frame.Window, slot.Point, transfer: true, bypassAffinity: order.Tab != null))
         {
@@ -501,10 +593,10 @@ public sealed class StashieCore : PCore<StashieSettings>
         arrowExpected = expected;
         arrowBatches++;
         arrowLastIndex = active;
-        arrowStableAfter = now + 80;
+        arrowStableAfter = now + Settings.ArrowSettleMs;
         phase = Phase.VerifyArrow;
-        deadline = now + Settings.ConfirmationMs;
-        nextUpdate = now + Math.Max(30, Settings.ConfirmationPollMs);
+        deadline = now + Settings.TabConfirmationMs;
+        nextUpdate = now + Settings.ConfirmationPollMs;
         status = $"Opening {order.Tab!.Name} · {moved} moved";
     }
 
@@ -554,6 +646,12 @@ public sealed class StashieCore : PCore<StashieSettings>
 
     private void RetryOrSkip(TransferOrder order, StashItem item, long now)
     {
+        if (order.Retries < Settings.TransferRetries)
+        {
+            pending.Enqueue(order with { Item = item, Retries = order.Retries + 1 });
+            NextItem(now);
+            return;
+        }
         var fallback = order.MayFallback ? Settings.FallbackTab(item, order.Tab) : null;
         if (fallback != null)
             pending.Enqueue(new(item, fallback, false));
@@ -565,7 +663,9 @@ public sealed class StashieCore : PCore<StashieSettings>
     private void SkipTab(TransferOrder order, long now)
     {
         unavailableTabs.Add(order.Tab!);
-        remaining.Add($"{order.Item.Name}: could not verify tab {order.Tab!.Name}.");
+        var fallback = order.MayFallback ? Settings.FallbackTab(order.Item, order.Tab) : null;
+        if (fallback != null && !unavailableTabs.Contains(fallback)) pending.Enqueue(new(order.Item, fallback, false));
+        else remaining.Add($"{order.Item.Name}: could not verify tab {order.Tab!.Name}.");
         NextItem(now);
     }
 
@@ -615,7 +715,7 @@ public sealed class StashieCore : PCore<StashieSettings>
         ImGui.SetNextWindowBgAlpha(.92f);
         const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoInputs
             | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing;
-        if (ImGui.Begin("Stashie##Status", flags))
+        if (ImGui.Begin("AffinityFlow##Status", flags))
         {
             ImGui.TextUnformatted(status);
             foreach (string line in preview) ImGui.TextUnformatted(line);

@@ -1,13 +1,32 @@
-# Stashie
+# AffinityFlow
 
-Community plugin for GameHelper 3.0.9. GameHelper adaptation inspired by [exCore2/Stashie](https://github.com/exCore2/Stashie).
+Inventory-to-stash routing for GameHelper 3.0.9. Originally named Stashie, a GameHelper adaptation inspired by [exCore2/Stashie](https://github.com/exCore2/Stashie).
 
-Install in GameHelper with Plugins > Add from GitHub using this repository URL. Downloadable releases contain the plugin DLL and plugin.json.
+## Install and transfer
 
-Build with the .NET 10 SDK and an extracted GameHelper installation. For example:
+Add https://github.com/Glouthe/AffinityFlow in GameHelper's Plugins > Add from GitHub. The new plugin can inherit the settings from the previous Stashie installation when its own settings file does not exist. GameHelper treats the two names as conflicting plugins.
 
-```powershell
-dotnet build Source/Stashie.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.0.1
-```
+Open your personal stash and inventory. F3 transfers the enabled categories, Shift+F3 previews the item and route list, and F3 or Esc stops a running transfer. The hotkey is configurable.
 
-The Publish release workflow builds against the selected GameHelper version and prepares a versioned GitHub release. Local game settings and market caches are excluded.
+## Registering stash tabs
+
+1. Close GameHelper settings, open personal stash and click the destination tab in the game.
+2. Hover the same tab name on the top strip or side list and press Ctrl+F3 (or Ctrl with your configured transfer key).
+3. Open AffinityFlow settings and select the registered destination for jewels, rare equipment, unique collection, unique overflow, or optional item categories.
+4. In Registered tabs, remove individual names or clear the list to remove all saved names, positions and destination assignments. Use unique tab names and register tabs again after reordering or renaming them.
+
+The game receives normal Ctrl-click for affinity transfers. Maps and tablets always use that route. Explicit destinations use a verified tab and Ctrl+Shift-click. The plugin stops on user input or when inventory/stash verification fails.
+
+## Filters and speed
+
+Toggle 19 item categories individually, including maps, tablets, jewels, currency, gems, fragments, league currencies, socketables, flasks, relics and equipment. Unique transfer has an independent toggle. Protected inventory columns, name/path exclusions and stackable-only filtering are also available. Category routing uses item metadata paths, e.g. [waystones](https://poe2db.tw/us/Waystone_%28Tier_4%29), [tablets](https://poe2db.tw/Abyss_Tablet) and [runes](https://poe2db.tw/us/Greater_Iron_Rune).
+
+Choose Turbo, Balanced or High latency, or tune item hover, polling, transfer timeout, tab hover, tab timeout, arrow settling and retries individually. The item hover can be 0 ms and a failed-transfer timeout can be as low as 80 ms. Successful transfers advance as soon as the inventory confirms the item moved.
+
+## Build
+
+Build with the .NET 10 SDK and an extracted GameHelper installation.
+
+    dotnet build Source/AffinityFlow.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.1.0
+
+The Publish release workflow builds against the selected GameHelper version and creates a versioned GitHub release. Local game settings are excluded.

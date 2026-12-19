@@ -11,7 +11,7 @@ using GameOffsets.Natives;
 using GameOffsets.Objects.States.InGameState;
 using GameOffsets.Objects.UiElement;
 
-namespace Stashie;
+namespace AffinityFlow;
 
 internal sealed class StashMemory
 {
@@ -54,7 +54,7 @@ internal sealed class StashMemory
         }
         if (Core.IsSettingsMenuOpen)
         {
-            reason = "Close GameHelper settings before using Stashie.";
+            reason = "Close GameHelper settings before using AffinityFlow.";
             return false;
         }
 
