@@ -1,6 +1,6 @@
 # AffinityFlow
 
-Inventory-to-stash routing for GameHelper 3.0.9. Originally named Stashie, a GameHelper adaptation inspired by [exCore2/Stashie](https://github.com/exCore2/Stashie).
+Inventory-to-stash routing for GameHelper 3.0.10. Originally named Stashie, a GameHelper adaptation inspired by [exCore2/Stashie](https://github.com/exCore2/Stashie).
 
 ## Install and transfer
 
@@ -30,6 +30,7 @@ Build with the .NET 10 SDK and an extracted GameHelper installation.
     dotnet build Source/AffinityFlow.csproj -c Release -p:GameHelperRoot="C:/Games/GameHelper" -p:Version=1.1.0
 
 The Publish release workflow builds against the selected GameHelper version and creates a versioned GitHub release. Local game settings are excluded.
+
 
 
 

@@ -7,7 +7,7 @@ on:
         required: true
       gamehelper_tag:
         description: GameHelper release tag
-        default: v3.0.9
+        default: v3.0.10
         required: true
 permissions:
   contents: write
@@ -37,3 +37,4 @@ jobs:
           $zip = $zips[0]
           gh release create "v$env:PLUGIN_VERSION" $zip.FullName dist/plugin.json --target $env:GITHUB_SHA --generate-notes --latest
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
+
