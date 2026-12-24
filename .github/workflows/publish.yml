@@ -7,7 +7,7 @@ on:
         required: true
       gamehelper_tag:
         description: GameHelper release tag
-        default: v3.0.11
+        default: v3.0.12
         required: true
 permissions:
   contents: write
